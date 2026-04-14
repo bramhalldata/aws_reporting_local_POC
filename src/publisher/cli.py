@@ -42,6 +42,12 @@ def main() -> None:
         default=None,
         help="Client identifier for multi-client deployments (optional)",
     )
+    run_cmd.add_argument(
+        "--mode",
+        default="local",
+        choices=["local", "aws"],
+        help="Execution mode: 'local' uses DuckDB (default); 'aws' uses Athena (stub)",
+    )
 
     bootstrap_cmd = sub.add_parser(
         "bootstrap",
@@ -72,6 +78,7 @@ def main() -> None:
             env=args.env,
             dashboard=args.dashboard,
             client=args.client,
+            mode=args.mode,
         )
 
     elif args.command == "bootstrap":

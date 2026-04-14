@@ -30,8 +30,9 @@ _publisher_dir = os.path.dirname(os.path.abspath(__file__))
 if _publisher_dir not in sys.path:
     sys.path.insert(0, _publisher_dir)
 
-import duckdb
 import jsonschema
+
+from execution import DuckDBExecutor, AthenaExecutor
 
 from validators import (
     exceptions_schema,
@@ -358,17 +359,19 @@ def bootstrap(*, env: str, client: str | None = None) -> None:
 # Publisher pipeline
 # ---------------------------------------------------------------------------
 
-def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) -> None:
+def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, mode: str = "local") -> None:
     """Execute the full publish pipeline.
 
     Args:
         report_ts:  ISO-8601 UTC timestamp anchoring all SQL metric windows.
         env:        Deployment environment (e.g. 'local', 'prod').
-                    'local' uses DuckDB + local Parquet (POC stack).
-                    Future values will route to Athena + S3.
         dashboard:  Dashboard identifier to publish (e.g. 'dlq_operations').
         client:     Optional client identifier for multi-client deployments.
+        mode:       Execution mode — 'local' uses DuckDB; 'aws' uses Athena.
     """
+    if mode not in ("local", "aws"):
+        print(f"ERROR: Invalid mode '{mode}'. Must be 'local' or 'aws'.", file=sys.stderr)
+        sys.exit(1)
     client_id = client or "default"
     env_id    = env
     artifacts_runs_dir    = os.path.join(ARTIFACTS_BASE_DIR, client_id, env_id, "runs")
@@ -381,8 +384,8 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
     required_blocks = set(config["sql_blocks"])
     artifact_list = config["artifacts"]  # drives manifest and current/ copy
 
-    # 2. Validate Parquet source exists
-    if not os.path.exists(PARQUET_PATH):
+    # 2. Validate Parquet source exists (local mode only)
+    if mode == "local" and not os.path.exists(PARQUET_PATH):
         print(
             f"ERROR: Parquet file not found: {PARQUET_PATH}\n"
             "Run: python data/generate_fixtures.py",
@@ -398,9 +401,24 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
     blocks = parse_sql_blocks(sql_with_ts)
     validate_required_blocks(blocks, required_blocks)
 
-    # 4. Connect DuckDB in-memory and register Parquet table
-    con = duckdb.connect(database=":memory:")
-    con.execute(f"CREATE TABLE ccd_failures AS SELECT * FROM read_parquet('{PARQUET_PATH}')")
+    # 4. Create executor and register Parquet table (local mode only)
+    if mode == "local":
+        executor = DuckDBExecutor()
+        executor.run_query(f"CREATE TABLE ccd_failures AS SELECT * FROM read_parquet('{PARQUET_PATH}')")
+    else:
+        athena_database        = os.environ.get("ATHENA_DATABASE", "")
+        athena_output_location = os.environ.get("ATHENA_OUTPUT_LOCATION", "")
+        if not athena_database or not athena_output_location:
+            print(
+                "ERROR: ATHENA_DATABASE and ATHENA_OUTPUT_LOCATION environment variables "
+                "must be set for --mode aws",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        executor = AthenaExecutor(
+            database=athena_database,
+            output_location=athena_output_location,
+        )
 
     # generated_at is fixed once here; every artifact payload uses this same value.
     generated_at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
@@ -409,19 +427,19 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
     #    Each branch produces artifacts_to_write: {filename: payload}.
     #    All metric logic lives in the SQL file; this code only transforms rows.
     if dashboard == "dlq_operations":
-        failures_24h = con.execute(blocks["failures_last_24h"]).fetchone()[0]
-        failures_7d = con.execute(blocks["failures_last_7d"]).fetchone()[0]
+        failures_24h = executor.run_query(blocks["failures_last_24h"]).fetchone()[0]
+        failures_7d = executor.run_query(blocks["failures_last_7d"]).fetchone()[0]
 
-        top_sites_7d_rows = con.execute(blocks["top_sites_by_failures"]).fetchall()
+        top_sites_7d_rows = executor.run_query(blocks["top_sites_by_failures"]).fetchall()
         top_sites_7d = [{"site": row[0], "failures": row[1]} for row in top_sites_7d_rows]
 
-        trend_rows = con.execute(blocks["trend_30d"]).fetchall()
+        trend_rows = executor.run_query(blocks["trend_30d"]).fetchall()
         trend_days = [{"date": str(row[0]), "failures": int(row[1])} for row in trend_rows]
 
-        top_sites_30d_rows = con.execute(blocks["top_sites_30d"]).fetchall()
+        top_sites_30d_rows = executor.run_query(blocks["top_sites_30d"]).fetchall()
         top_sites_30d = [{"site": row[0], "failures": row[1]} for row in top_sites_30d_rows]
 
-        exceptions_rows = con.execute(blocks["exceptions_7d"]).fetchall()
+        exceptions_rows = executor.run_query(blocks["exceptions_7d"]).fetchall()
         exceptions = [{"failure_type": row[0], "count": row[1]} for row in exceptions_rows]
 
         summary = {
@@ -484,10 +502,10 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
         }
 
     elif dashboard == "pipeline_health":
-        total_docs   = con.execute(blocks["pipeline_docs_24h"]).fetchone()[0]
-        active_sites = con.execute(blocks["pipeline_active_sites_24h"]).fetchone()[0]
-        latest_event = con.execute(blocks["pipeline_latest_event"]).fetchone()[0]
-        ft_rows      = con.execute(blocks["pipeline_failures_by_type_24h"]).fetchall()
+        total_docs   = executor.run_query(blocks["pipeline_docs_24h"]).fetchone()[0]
+        active_sites = executor.run_query(blocks["pipeline_active_sites_24h"]).fetchone()[0]
+        latest_event = executor.run_query(blocks["pipeline_latest_event"]).fetchone()[0]
+        ft_rows      = executor.run_query(blocks["pipeline_failures_by_type_24h"]).fetchall()
         failure_types_list = [{"failure_type": r[0], "count": r[1]} for r in ft_rows]
 
         ph_summary = {
@@ -523,24 +541,25 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
         }
 
     elif dashboard == "sent_to_udm":
-        udm_parquet_path = os.path.join(REPO_ROOT, "data", "parquet", "ccd_sent_to_udm.parquet")
-        if not os.path.exists(udm_parquet_path):
-            print(
-                f"ERROR: Parquet file not found: {udm_parquet_path}\n"
-                "Run: python data/generate_fixtures.py",
-                file=sys.stderr,
+        if mode == "local":
+            udm_parquet_path = os.path.join(REPO_ROOT, "data", "parquet", "ccd_sent_to_udm.parquet")
+            if not os.path.exists(udm_parquet_path):
+                print(
+                    f"ERROR: Parquet file not found: {udm_parquet_path}\n"
+                    "Run: python data/generate_fixtures.py",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            executor.run_query(
+                f"CREATE TABLE ccd_sent_to_udm AS SELECT * FROM read_parquet('{udm_parquet_path}')"
             )
-            sys.exit(1)
-        con.execute(
-            f"CREATE TABLE ccd_sent_to_udm AS SELECT * FROM read_parquet('{udm_parquet_path}')"
-        )
 
         # sent_to_udm_summary returns a single row with 7 columns.
         # Column order matches the SQL contract in sql/athena_views.sql — do not reorder.
         # 0: total_regions_active  1: total_sites_active  2: total_ccds_sent
         # 3: earliest_event_ts     4: latest_event_ts
         # 5: regions_active_30d    6: sites_active_30d
-        summary_row = con.execute(blocks["sent_to_udm_summary"]).fetchone()
+        summary_row = executor.run_query(blocks["sent_to_udm_summary"]).fetchone()
         udm_summary = {
             "schema_version":       SCHEMA_VERSION,
             "generated_at":         generated_at,
@@ -559,7 +578,7 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
             print(f"ERROR: summary.json schema validation failed: {exc.message}", file=sys.stderr)
             sys.exit(1)
 
-        region_rows = con.execute(blocks["sent_to_udm_region_summary"]).fetchall()
+        region_rows = executor.run_query(blocks["sent_to_udm_region_summary"]).fetchall()
         udm_region_summary = {
             "schema_version": SCHEMA_VERSION,
             "generated_at":   generated_at,
@@ -581,7 +600,7 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
             print(f"ERROR: region_summary.json schema validation failed: {exc.message}", file=sys.stderr)
             sys.exit(1)
 
-        trend_rows = con.execute(blocks["sent_to_udm_trend_30d"]).fetchall()
+        trend_rows = executor.run_query(blocks["sent_to_udm_trend_30d"]).fetchall()
         udm_trend_30d = {
             "schema_version": SCHEMA_VERSION,
             "generated_at":   generated_at,
@@ -594,7 +613,7 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
             print(f"ERROR: trend_30d.json schema validation failed: {exc.message}", file=sys.stderr)
             sys.exit(1)
 
-        lifetime_rows = con.execute(blocks["sent_to_udm_lifetime_detail"]).fetchall()
+        lifetime_rows = executor.run_query(blocks["sent_to_udm_lifetime_detail"]).fetchall()
         udm_lifetime_detail = {
             "schema_version": SCHEMA_VERSION,
             "generated_at":   generated_at,
@@ -616,7 +635,7 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
             print(f"ERROR: lifetime_detail.json schema validation failed: {exc.message}", file=sys.stderr)
             sys.exit(1)
 
-        recent_rows = con.execute(blocks["sent_to_udm_recent_detail_30d"]).fetchall()
+        recent_rows = executor.run_query(blocks["sent_to_udm_recent_detail_30d"]).fetchall()
         udm_recent_detail_30d = {
             "schema_version": SCHEMA_VERSION,
             "generated_at":   generated_at,
@@ -651,7 +670,7 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None) 
         print(f"ERROR: No artifact assembler for dashboard '{dashboard}'", file=sys.stderr)
         sys.exit(1)
 
-    con.close()
+    executor.close()
 
     # Derive run_id from report_ts — strip non-alphanumeric characters.
     # e.g. "2026-03-07T22:49:59Z" → "20260307T224959Z"
