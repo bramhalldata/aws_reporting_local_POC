@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { artifactUrl } from "../utils/artifactUrl.js";
 
 // Fetches /platform-manifest.json and derives a scopes list for ClientEnvSelector.
 //
@@ -14,7 +15,7 @@ export function usePlatformManifest() {
   const [error,  setError]  = useState(null);
 
   useEffect(() => {
-    fetch("/platform-manifest.json")
+    fetch(artifactUrl("/platform-manifest.json"))
       .then(res => {
         const ct = res.headers.get("content-type") ?? "";
         if (!res.ok || !ct.includes("application/json"))

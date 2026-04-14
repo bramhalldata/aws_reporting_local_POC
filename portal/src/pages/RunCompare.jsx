@@ -6,6 +6,7 @@ import { classifyRunHealth } from "../utils/runHealth.js";
 import ScopeEmptyState from "../components/ScopeEmptyState.jsx";
 import AnomalySummary from "../components/AnomalySummary.jsx";
 import HealthBadge from "../components/HealthBadge.jsx";
+import { artifactUrl } from "../utils/artifactUrl.js";
 
 // Route: /:client/:env/history/compare?dashboard=<id>&base=<runId>&target=<runId>
 //
@@ -198,7 +199,7 @@ async function parseJsonResponse(res) {
 
 async function loadCompare(client, env, dashboard, baseId, targetId) {
   // Phase 1: resolve run metadata from the index
-  const histRes = await fetch(`/${client}/${env}/current/run_history.json`);
+  const histRes = await fetch(artifactUrl(`/${client}/${env}/current/run_history.json`));
   const hist = await parseJsonResponse(histRes).catch(() => {
     const err = new Error("Scope not bootstrapped.");
     err.isScopeEmpty = true;
@@ -237,8 +238,8 @@ async function loadCompare(client, env, dashboard, baseId, targetId) {
 
   // Phase 2: fetch all whitelisted artifact pairs concurrently
   const fetchPair = ({ bArtifact, tArtifact }) => Promise.allSettled([
-    bArtifact ? fetch(`/${bArtifact.path}`).then(parseJsonResponse) : Promise.resolve(null),
-    tArtifact ? fetch(`/${tArtifact.path}`).then(parseJsonResponse) : Promise.resolve(null),
+    bArtifact ? fetch(artifactUrl(`/${bArtifact.path}`)).then(parseJsonResponse) : Promise.resolve(null),
+    tArtifact ? fetch(artifactUrl(`/${tArtifact.path}`)).then(parseJsonResponse) : Promise.resolve(null),
   ]);
 
   const settled = await Promise.allSettled(toCompare.map(fetchPair));

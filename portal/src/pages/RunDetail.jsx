@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { theme } from "../theme/cashmereTheme";
 import ScopeEmptyState from "../components/ScopeEmptyState.jsx";
+import { artifactUrl } from "../utils/artifactUrl.js";
 
 // Route: /:client/:env/history/:runId/:dashboardId  (stable contract — do not change)
 //
@@ -130,7 +131,7 @@ const styles = {
 };
 
 async function loadRun(client, env, runId, dashboardId) {
-  const res = await fetch(`/${client}/${env}/current/run_history.json`);
+  const res = await fetch(artifactUrl(`/${client}/${env}/current/run_history.json`));
   const contentType = res.headers.get("content-type") || "";
   // Vite SPA fallback returns index.html with status 200 for missing static files.
   if (!res.ok || !contentType.includes("application/json")) {
@@ -231,7 +232,7 @@ export default function RunDetail() {
           {run.artifacts.map((artifact) => (
             <li key={artifact.name} style={styles.artifactItem}>
               <a
-                href={`/${artifact.path}`}
+                href={artifactUrl(`/${artifact.path}`)}
                 style={styles.artifactLink}
                 target="_blank"
                 rel="noreferrer"

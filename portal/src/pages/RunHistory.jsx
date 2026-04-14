@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useSearchParams, useNavigate } from "react-router-dom";
+import { artifactUrl } from "../utils/artifactUrl.js";
 import { theme } from "../theme/cashmereTheme";
 import ScopeEmptyState from "../components/ScopeEmptyState.jsx";
 
@@ -150,7 +151,7 @@ const styles = {
 };
 
 async function loadHistory(client, env) {
-  const res = await fetch(`/${client}/${env}/current/run_history.json`);
+  const res = await fetch(artifactUrl(`/${client}/${env}/current/run_history.json`));
   const contentType = res.headers.get("content-type") || "";
   // Vite dev server returns index.html (text/html, status 200) for missing static
   // files as an SPA fallback, so checking res.ok alone is not sufficient.
