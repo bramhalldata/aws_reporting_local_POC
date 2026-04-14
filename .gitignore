@@ -1,5 +1,6 @@
-# Generated artifacts
-artifacts/*.json
+# Generated artifacts — ignore all content, keep directory anchor
+artifacts/**
+!artifacts/.gitkeep
 
 # Parquet data files
 data/parquet/*.parquet
