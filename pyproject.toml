@@ -10,6 +10,7 @@ dependencies = [
     "duckdb>=0.10.0",
     "pyarrow>=14.0.0",
     "jsonschema>=4.21.0",
+    "pytz>=2024.1",
 ]
 
 [project.scripts]
