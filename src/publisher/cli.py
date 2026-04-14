@@ -46,7 +46,13 @@ def main() -> None:
         "--mode",
         default="local",
         choices=["local", "aws"],
-        help="Execution mode: 'local' uses DuckDB (default); 'aws' uses Athena (stub)",
+        help="Execution mode: 'local' uses DuckDB (default); 'aws' uses Athena",
+    )
+    run_cmd.add_argument(
+        "--output",
+        default="local",
+        choices=["local", "s3"],
+        help="Output destination: 'local' writes to filesystem (default); 's3' writes to S3",
     )
 
     bootstrap_cmd = sub.add_parser(
@@ -62,6 +68,12 @@ def main() -> None:
         "--client",
         default=None,
         help="Client identifier (default: default)",
+    )
+    bootstrap_cmd.add_argument(
+        "--output",
+        default="local",
+        choices=["local", "s3"],
+        help="Output destination: 'local' writes to filesystem (default); 's3' writes to S3",
     )
 
     args = parser.parse_args()
@@ -79,10 +91,11 @@ def main() -> None:
             dashboard=args.dashboard,
             client=args.client,
             mode=args.mode,
+            output=args.output,
         )
 
     elif args.command == "bootstrap":
-        publisher_main.bootstrap(env=args.env, client=args.client)
+        publisher_main.bootstrap(env=args.env, client=args.client, output=args.output)
 
 
 if __name__ == "__main__":

@@ -16,11 +16,9 @@ In production, this service runs in ECS/Fargate, queries AWS Athena, and writes 
 Run: python src/publisher/main.py
 """
 
-import glob
 import json
 import os
 import re
-import shutil
 import sys
 from datetime import datetime, timezone
 
@@ -33,6 +31,7 @@ if _publisher_dir not in sys.path:
 import jsonschema
 
 from execution import DuckDBExecutor, AthenaExecutor
+from output import LocalArtifactPublisher, S3ArtifactPublisher
 
 from validators import (
     exceptions_schema,
@@ -61,6 +60,34 @@ DASHBOARDS_DIR = os.path.join(REPO_ROOT, "dashboards")
 ARTIFACTS_BASE_DIR = os.path.join(REPO_ROOT, "artifacts")
 
 SCHEMA_VERSION = "1.2.0"
+
+
+# ---------------------------------------------------------------------------
+# Publisher factory
+# ---------------------------------------------------------------------------
+
+def _create_publisher(output: str):
+    """Return the appropriate ArtifactPublisher for *output* mode.
+
+    'local' → LocalArtifactPublisher(ARTIFACTS_BASE_DIR)
+    's3'    → S3ArtifactPublisher from ARTIFACT_BUCKET / ARTIFACT_S3_PREFIX env vars.
+              Missing ARTIFACT_BUCKET → sys.exit(1).
+    """
+    if output == "local":
+        return LocalArtifactPublisher(ARTIFACTS_BASE_DIR)
+    if output == "s3":
+        bucket = os.environ.get("ARTIFACT_BUCKET", "")
+        if not bucket:
+            print(
+                "ERROR: ARTIFACT_BUCKET environment variable must be set for --output s3",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        prefix = os.environ.get("ARTIFACT_S3_PREFIX", "")
+        return S3ArtifactPublisher(bucket=bucket, prefix=prefix)
+    print(f"ERROR: Invalid output '{output}'. Must be 'local' or 's3'.", file=sys.stderr)
+    sys.exit(1)
+
 
 # ---------------------------------------------------------------------------
 # SQL parsing
@@ -110,8 +137,8 @@ def validate_required_blocks(blocks: dict[str, str], required_blocks: set[str]) 
 # Run history index
 # ---------------------------------------------------------------------------
 
-def _rebuild_run_history(generated_at: str, *, client_id: str, env_id: str) -> None:
-    """Scan artifacts/{client_id}/{env_id}/runs/ and rebuild run_history.json.
+def _rebuild_run_history(publisher, generated_at: str, *, client_id: str, env_id: str) -> None:
+    """Scan {client_id}/{env_id}/runs/ and rebuild run_history.json via publisher.
 
     Called at the end of every successful publisher run. Reads all manifest.json
     files under the scoped runs directory, assembles a sorted list of run entries,
@@ -121,18 +148,14 @@ def _rebuild_run_history(generated_at: str, *, client_id: str, env_id: str) -> N
     artifacts are already committed at this point and should not be invalidated.
     """
     runs = []
-    runs_dir = os.path.join(ARTIFACTS_BASE_DIR, client_id, env_id, "runs")
-    pattern = os.path.join(runs_dir, "*", "*", "manifest.json")
-    for manifest_path in sorted(glob.glob(pattern)):
+    run_prefix = f"{client_id}/{env_id}/runs/"
+    manifest_keys = publisher.list_keys(run_prefix, "manifest.json")
+    for manifest_key in manifest_keys:
         try:
-            with open(manifest_path, encoding="utf-8") as f:
-                m = json.load(f)
-            # Extract dashboard_id from path: runs/<run_id>/<dashboard_id>/manifest.json
-            parts = os.path.normpath(manifest_path).split(os.sep)
+            m = publisher.read_json(manifest_key)
+            # Key structure: {client}/{env}/runs/{run_id}/{dashboard_id}/manifest.json
+            parts = manifest_key.rstrip("/").split("/")
             dashboard_id = parts[-2]
-            # Enrich bare artifact filenames (from manifest) into structured objects.
-            # type is derived by stripping .json — a future phase may define it explicitly
-            # in dashboard.json if a richer taxonomy is needed.
             artifact_objects = [
                 {
                     "name": filename,
@@ -175,55 +198,47 @@ def _rebuild_run_history(generated_at: str, *, client_id: str, env_id: str) -> N
         )
         return
 
-    current_dir = os.path.join(ARTIFACTS_BASE_DIR, client_id, env_id, "current")
-    os.makedirs(current_dir, exist_ok=True)
-    history_path = os.path.join(current_dir, "run_history.json")
-    with open(history_path, "w", encoding="utf-8") as f:
-        json.dump(run_history, f, indent=2, sort_keys=True)
+    history_key = f"{client_id}/{env_id}/current/run_history.json"
+    publisher.write_json(history_key, run_history)
 
-    print(f"  history        : {history_path} ({len(runs)} entries)")
+    print(f"  history        : {publisher.format_path(history_key)} ({len(runs)} entries)")
 
 
 # ---------------------------------------------------------------------------
 # Platform manifest — global capability registry
 # ---------------------------------------------------------------------------
 
-def _rebuild_platform_manifest(generated_at: str) -> None:
-    """Scan all scoped run_history.json files and rebuild artifacts/platform-manifest.json.
+def _rebuild_platform_manifest(publisher, generated_at: str) -> None:
+    """Scan all scoped run_history.json files and rebuild platform-manifest.json via publisher.
 
     Called at the end of every publisher run, after _rebuild_run_history().
-    Uses a 2-wildcard glob (artifacts/{client}/{env}/current/run_history.json) which
-    correctly targets only v1.2.0 scoped histories — root-level legacy files are excluded.
+    Targets only v1.2.0 scoped histories at {client}/{env}/current/run_history.json —
+    root-level legacy files are excluded by the 4-segment key structure check.
 
-    The manifest reflects actual artifact presence on disk, not portal scopes config.
+    The manifest reflects actual artifact presence, not portal scopes config.
     A scope configured in the portal but not bootstrapped does not appear here.
 
     Phase 1 note: this function is called once per dashboard during a bootstrap run.
     All calls are idempotent; the overhead is negligible at current scale.
-    A future optimization is to call this once after the loop in bootstrap() by adding
-    a skip_platform_manifest flag to run().
     """
     clients_map: dict[str, dict[str, list]] = {}
 
-    pattern = os.path.join(ARTIFACTS_BASE_DIR, "*", "*", "current", "run_history.json")
-    for history_path in sorted(glob.glob(pattern)):
-        # Extract client_id and env_id from path.
-        # Path structure: .../artifacts/{client}/{env}/current/run_history.json
-        # os.path.normpath converts separators to os.sep before splitting.
-        parts     = os.path.normpath(history_path).split(os.sep)
-        env_id    = parts[-3]
-        client_id = parts[-4]
+    history_keys = publisher.list_keys("", "current/run_history.json")
+    for history_key in sorted(history_keys):
+        # Key structure: {client}/{env}/current/run_history.json (exactly 4 segments)
+        parts = history_key.split("/")
+        if len(parts) != 4:
+            continue  # skip root-level or non-scoped files
+        client_id = parts[0]
+        env_id    = parts[1]
 
         try:
-            with open(history_path, encoding="utf-8") as f:
-                hist = json.load(f)
+            hist = publisher.read_json(history_key)
             if not isinstance(hist.get("runs"), list):
-                continue  # skip scopes with malformed run_history
-        except (json.JSONDecodeError, OSError):
-            continue  # skip unreadable or malformed files
+                continue
+        except (json.JSONDecodeError, OSError, Exception):
+            continue
 
-        # Collect the latest successful run per dashboard.
-        # Runs are already sorted most-recent-first by _rebuild_run_history().
         seen: dict[str, dict] = {}
         for run in hist["runs"]:
             dashboard_id = run.get("dashboard_id")
@@ -258,14 +273,11 @@ def _rebuild_platform_manifest(generated_at: str) -> None:
         "clients":        clients,
     }
 
-    # Written to artifacts/ root — a static, global URL served by Vite and CloudFront.
-    # Future production note: ensure appropriate cache-control headers for this file.
-    manifest_path = os.path.join(ARTIFACTS_BASE_DIR, "platform-manifest.json")
-    with open(manifest_path, "w", encoding="utf-8") as f:
-        json.dump(manifest, f, indent=2, sort_keys=True)
+    manifest_key = "platform-manifest.json"
+    publisher.write_json(manifest_key, manifest)
 
     scope_count = sum(len(clients_map[c]) for c in clients_map)
-    print(f"  platform-manifest: {manifest_path} ({len(clients)} client(s), {scope_count} scope(s))")
+    print(f"  platform-manifest: {publisher.format_path(manifest_key)} ({len(clients)} client(s), {scope_count} scope(s))")
 
 
 # ---------------------------------------------------------------------------
@@ -291,7 +303,7 @@ def discover_dashboards() -> list[str]:
 # Bootstrap — initialize a full client/env scope
 # ---------------------------------------------------------------------------
 
-def bootstrap(*, env: str, client: str | None = None) -> None:
+def bootstrap(*, env: str, client: str | None = None, output: str = "local") -> None:
     """Initialize a full client/env scope by running all discovered dashboards.
 
     Uses a shared report_ts so all dashboards produce the same run_id and
@@ -324,7 +336,7 @@ def bootstrap(*, env: str, client: str | None = None) -> None:
     for i, dashboard_id in enumerate(dashboards_list, start=1):
         print(f"  [{i}/{n}] {dashboard_id} ...")
         try:
-            run(report_ts, env=env_id, dashboard=dashboard_id, client=client_id)
+            run(report_ts, env=env_id, dashboard=dashboard_id, client=client_id, output=output)
             results.append((dashboard_id, True))
         except SystemExit:
             results.append((dashboard_id, False))
@@ -337,12 +349,11 @@ def bootstrap(*, env: str, client: str | None = None) -> None:
         mark = "OK  " if ok else "FAIL"
         print(f"  {mark} {dashboard_id}")
 
-    history_path = os.path.join(
-        ARTIFACTS_BASE_DIR, client_id, env_id, "current", "run_history.json"
-    )
+    publisher = _create_publisher(output)
+    history_key = f"{client_id}/{env_id}/current/run_history.json"
     print(f"\n  run_id  : {run_id}")
     print(f"  scope   : {client_id}/{env_id}")
-    print(f"  history : {history_path}")
+    print(f"  history : {publisher.format_path(history_key)}")
 
     if failed:
         print(f"\n{failed} dashboard(s) failed. Re-run individually with:")
@@ -359,7 +370,7 @@ def bootstrap(*, env: str, client: str | None = None) -> None:
 # Publisher pipeline
 # ---------------------------------------------------------------------------
 
-def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, mode: str = "local") -> None:
+def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, mode: str = "local", output: str = "local") -> None:
     """Execute the full publish pipeline.
 
     Args:
@@ -368,14 +379,16 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
         dashboard:  Dashboard identifier to publish (e.g. 'dlq_operations').
         client:     Optional client identifier for multi-client deployments.
         mode:       Execution mode — 'local' uses DuckDB; 'aws' uses Athena.
+        output:     Output destination — 'local' writes to filesystem; 's3' writes to S3.
     """
     if mode not in ("local", "aws"):
         print(f"ERROR: Invalid mode '{mode}'. Must be 'local' or 'aws'.", file=sys.stderr)
         sys.exit(1)
     client_id = client or "default"
     env_id    = env
-    artifacts_runs_dir    = os.path.join(ARTIFACTS_BASE_DIR, client_id, env_id, "runs")
-    artifacts_current_dir = os.path.join(ARTIFACTS_BASE_DIR, client_id, env_id, "current")
+
+    # Create artifact publisher — validates S3 config early (before any SQL execution).
+    publisher = _create_publisher(output)
 
     print(f"publisher run  env={env_id}  dashboard={dashboard}  client={client_id}")
 
@@ -675,8 +688,8 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
     # Derive run_id from report_ts — strip non-alphanumeric characters.
     # e.g. "2026-03-07T22:49:59Z" → "20260307T224959Z"
     run_id = re.sub(r"[^a-zA-Z0-9]", "", report_ts)
-    run_dir = os.path.join(artifacts_runs_dir, run_id, dashboard)
-    current_dir = os.path.join(artifacts_current_dir, dashboard)
+    run_prefix     = f"{client_id}/{env_id}/runs/{run_id}/{dashboard}"
+    current_prefix = f"{client_id}/{env_id}/current/{dashboard}"
 
     # 6. Build and validate manifest.json (artifact list sourced from dashboard config)
     manifest = {
@@ -694,21 +707,14 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
         sys.exit(1)
 
     # 7. Write artifacts to the versioned run folder (payload artifacts first, manifest last).
-    os.makedirs(run_dir, exist_ok=True)
-
-    def write_artifact(filename: str, payload: dict) -> None:
-        path = os.path.join(run_dir, filename)
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, indent=2, sort_keys=True)
-
     for filename, payload in artifacts_to_write.items():
-        write_artifact(filename, payload)
-    write_artifact("manifest.json", manifest)
+        publisher.write_json(f"{run_prefix}/{filename}", payload)
+    publisher.write_json(f"{run_prefix}/manifest.json", manifest)
 
-    # 8. Copy run folder to artifacts/current/<dashboard>/ so the portal reads stable URLs.
-    os.makedirs(current_dir, exist_ok=True)
-    for filename in artifact_list + ["manifest.json"]:
-        shutil.copy2(os.path.join(run_dir, filename), os.path.join(current_dir, filename))
+    # 8. Write current/ copies so the portal reads stable URLs.
+    for filename, payload in artifacts_to_write.items():
+        publisher.write_json(f"{current_prefix}/{filename}", payload)
+    publisher.write_json(f"{current_prefix}/manifest.json", manifest)
 
     # 9. Report
     print("Publisher complete.")
@@ -717,17 +723,17 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
     print(f"  report_ts      : {report_ts}")
     print(f"  generated_at   : {generated_at}")
     print(f"  artifacts      : {list(artifacts_to_write.keys())}")
-    print(f"  run folder     : {run_dir}")
-    print(f"  current folder : {current_dir}")
+    print(f"  run folder     : {publisher.format_path(run_prefix)}")
+    print(f"  current folder : {publisher.format_path(current_prefix)}")
 
     # 10. Rebuild run history index.
-    _rebuild_run_history(generated_at, client_id=client_id, env_id=env_id)
+    _rebuild_run_history(publisher, generated_at, client_id=client_id, env_id=env_id)
 
     # 11. Rebuild global platform manifest.
     # Called once per dashboard; during bootstrap this triggers N rebuilds (one per dashboard).
     # All rebuilds are idempotent and fast at current scale. See bootstrap() for future
     # optimization note.
-    _rebuild_platform_manifest(generated_at)
+    _rebuild_platform_manifest(publisher, generated_at)
 
 
 if __name__ == "__main__":
