@@ -1,0 +1,9 @@
+{
+  "scopes": {
+    "contexture": {
+      "prod": {
+        "bootstrapped": true
+      }
+    }
+  }
+}

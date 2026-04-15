@@ -70,10 +70,22 @@ def main() -> None:
         help="Client identifier (default: default)",
     )
     bootstrap_cmd.add_argument(
+        "--mode",
+        default="local",
+        choices=["local", "aws"],
+        help="Execution mode: 'local' uses DuckDB (default); 'aws' uses Athena",
+    )
+    bootstrap_cmd.add_argument(
         "--output",
         default="local",
         choices=["local", "s3"],
         help="Output destination: 'local' writes to filesystem (default); 's3' writes to S3",
+    )
+    bootstrap_cmd.add_argument(
+        "--metadata-only",
+        action="store_true",
+        default=False,
+        help="Write scope metadata only (_bootstrap.json, run_history.json, platform-manifest.json); do not execute any dashboards",
     )
 
     args = parser.parse_args()
@@ -95,7 +107,13 @@ def main() -> None:
         )
 
     elif args.command == "bootstrap":
-        publisher_main.bootstrap(env=args.env, client=args.client, output=args.output)
+        publisher_main.bootstrap(
+            env=args.env,
+            client=args.client,
+            mode=args.mode,
+            output=args.output,
+            metadata_only=args.metadata_only,
+        )
 
 
 if __name__ == "__main__":

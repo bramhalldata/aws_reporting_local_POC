@@ -300,20 +300,73 @@ def discover_dashboards() -> list[str]:
 
 
 # ---------------------------------------------------------------------------
+# Bootstrap metadata writer
+# ---------------------------------------------------------------------------
+
+def _write_bootstrap_metadata(publisher, *, client_id: str, env_id: str) -> None:
+    """Write _bootstrap.json to {client_id}/{env_id}/_bootstrap.json.
+
+    The portal reads this file to determine whether a scope has been
+    bootstrapped and is ready to render.  Shape must match exactly:
+
+        {
+            "scopes": {
+                "<client_id>": {
+                    "<env_id>": {
+                        "bootstrapped": true
+                    }
+                }
+            }
+        }
+    """
+    bootstrap_key = f"{client_id}/{env_id}/_bootstrap.json"
+    payload = {
+        "scopes": {
+            client_id: {
+                env_id: {
+                    "bootstrapped": True,
+                }
+            }
+        }
+    }
+    publisher.write_json(bootstrap_key, payload)
+    print(f"  bootstrap      : {publisher.format_path(bootstrap_key)}")
+
+
+# ---------------------------------------------------------------------------
 # Bootstrap — initialize a full client/env scope
 # ---------------------------------------------------------------------------
 
-def bootstrap(*, env: str, client: str | None = None, output: str = "local") -> None:
+def bootstrap(*, env: str, client: str | None = None, mode: str = "local", output: str = "local", metadata_only: bool = False) -> None:
     """Initialize a full client/env scope by running all discovered dashboards.
 
     Uses a shared report_ts so all dashboards produce the same run_id and
     appear as a coherent group in run_history.json.
 
     Continues past individual dashboard failures and prints a summary at the
-    end. Exits 0 if all dashboards succeeded, 1 if any failed.
+    end. Writes _bootstrap.json if at least one dashboard succeeds.
+    Exits 0 if all dashboards succeeded, 1 if any failed.
+
+    When metadata_only=True, writes scope metadata files only (_bootstrap.json,
+    run_history.json, platform-manifest.json) without executing any dashboards.
     """
     client_id = client or "default"
     env_id    = env
+
+    if metadata_only:
+        print(f"Bootstrapping scope {client_id}/{env_id} -- metadata only (no dashboards)")
+        publisher = _create_publisher(output)
+        generated_at = (
+            datetime.now(timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+        )
+        _write_bootstrap_metadata(publisher, client_id=client_id, env_id=env_id)
+        _rebuild_run_history(publisher, generated_at, client_id=client_id, env_id=env_id)
+        _rebuild_platform_manifest(publisher, generated_at)
+        print(f"\nMetadata-only bootstrap complete.")
+        print(f"  scope          : {client_id}/{env_id}")
+        return
 
     report_ts = (
         datetime.now(timezone.utc)
@@ -336,7 +389,7 @@ def bootstrap(*, env: str, client: str | None = None, output: str = "local") -> 
     for i, dashboard_id in enumerate(dashboards_list, start=1):
         print(f"  [{i}/{n}] {dashboard_id} ...")
         try:
-            run(report_ts, env=env_id, dashboard=dashboard_id, client=client_id, output=output)
+            run(report_ts, env=env_id, dashboard=dashboard_id, client=client_id, mode=mode, output=output)
             results.append((dashboard_id, True))
         except SystemExit:
             results.append((dashboard_id, False))
@@ -354,6 +407,11 @@ def bootstrap(*, env: str, client: str | None = None, output: str = "local") -> 
     print(f"\n  run_id  : {run_id}")
     print(f"  scope   : {client_id}/{env_id}")
     print(f"  history : {publisher.format_path(history_key)}")
+
+    # Write _bootstrap.json whenever at least one dashboard succeeded.
+    # The portal uses this file to recognize the scope as bootstrapped.
+    if succeeded > 0:
+        _write_bootstrap_metadata(publisher, client_id=client_id, env_id=env_id)
 
     if failed:
         print(f"\n{failed} dashboard(s) failed. Re-run individually with:")
