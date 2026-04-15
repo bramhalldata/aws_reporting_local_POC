@@ -54,8 +54,9 @@ from validators import (
 # ---------------------------------------------------------------------------
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-PARQUET_PATH = os.path.join(REPO_ROOT, "data", "parquet", "ccd_failures.parquet")
-SQL_PATH = os.path.join(REPO_ROOT, "sql", "athena_views.sql")
+PARQUET_PATH   = os.path.join(REPO_ROOT, "data", "parquet", "ccd_failures.parquet")
+LOCAL_SQL_PATH = os.path.join(REPO_ROOT, "sql", "local_views.sql")
+AWS_SQL_PATH   = os.path.join(REPO_ROOT, "sql", "aws_views.sql")
 DASHBOARDS_DIR = os.path.join(REPO_ROOT, "dashboards")
 ARTIFACTS_BASE_DIR = os.path.join(REPO_ROOT, "artifacts")
 
@@ -124,12 +125,12 @@ def load_dashboard_config(dashboard_id: str) -> dict:
         return json.load(f)
 
 
-def validate_required_blocks(blocks: dict[str, str], required_blocks: set[str]) -> None:
+def validate_required_blocks(blocks: dict[str, str], required_blocks: set[str], sql_path: str) -> None:
     """Fail fast if any required SQL block is missing."""
     missing = required_blocks - blocks.keys()
     if missing:
         missing_list = ", ".join(sorted(missing))
-        print(f"ERROR: Missing required SQL blocks in {SQL_PATH}: {missing_list}", file=sys.stderr)
+        print(f"ERROR: Missing required SQL blocks in {sql_path}: {missing_list}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -464,13 +465,16 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
         )
         sys.exit(1)
 
-    # 3. Read and parse SQL
-    with open(SQL_PATH, encoding="utf-8") as f:
+    # 3. Read and parse SQL — file selection is mode-specific.
+    #    local → sql/local_views.sql (DuckDB syntax)
+    #    aws   → sql/aws_views.sql   (Athena/Presto syntax)
+    sql_path = LOCAL_SQL_PATH if mode == "local" else AWS_SQL_PATH
+    with open(sql_path, encoding="utf-8") as f:
         raw_sql = f.read()
 
     sql_with_ts = raw_sql.replace("{report_ts}", report_ts)
     blocks = parse_sql_blocks(sql_with_ts)
-    validate_required_blocks(blocks, required_blocks)
+    validate_required_blocks(blocks, required_blocks, sql_path)
 
     # 4. Create executor and register Parquet table (local mode only)
     if mode == "local":
