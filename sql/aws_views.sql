@@ -21,84 +21,211 @@
 --
 -- PORT STATUS:
 --   sent_to_udm    — FULLY PORTED (queries playbooks_reporting.sent_to_udm_daily)
---   dlq_operations — NOT YET PORTED (placeholder blocks return zero/empty)
---   pipeline_health — NOT YET PORTED (placeholder blocks return zero/empty)
+--   dlq_operations — FULLY PORTED (queries playbooks_reporting.ccd_failures_daily)
+--   pipeline_health — FULLY PORTED (queries playbooks_reporting.ccd_failures_daily)
 -- =============================================================================
 
 
 -- =============================================================================
 -- dlq_operations blocks
--- NOT YET PORTED TO ATHENA
--- These placeholder blocks return zero/empty results to allow bootstrap to
--- proceed. They do not reflect real metrics. Port these blocks to query
--- the appropriate Athena table before using dlq_operations in aws mode.
+-- Source table: playbooks_reporting.ccd_failures_daily
+-- Assumes event_ts is stored as ISO-8601 string, e.g. 2026-04-15T12:34:56Z
 -- =============================================================================
 
 -- [failures_last_24h]
--- NOT YET PORTED TO ATHENA — placeholder returns zero
-SELECT 0 AS failures_last_24h
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT COUNT(*) AS failures_last_24h
+FROM base
+WHERE event_ts >= date_add('hour', -24, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
 -- [end]
-
 
 -- [failures_last_7d]
--- NOT YET PORTED TO ATHENA — placeholder returns zero
-SELECT 0 AS failures_last_7d
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT COUNT(*) AS failures_last_7d
+FROM base
+WHERE event_ts >= date_add('day', -7, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
 -- [end]
-
 
 -- [top_sites_by_failures]
--- NOT YET PORTED TO ATHENA — placeholder returns empty result set
-SELECT '' AS site, 0 AS failures WHERE 1=0
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT
+    site,
+    COUNT(*) AS failures
+FROM base
+WHERE event_ts >= date_add('day', -7, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
+GROUP BY site
+ORDER BY failures DESC
+LIMIT 10
 -- [end]
-
 
 -- [trend_30d]
--- NOT YET PORTED TO ATHENA — placeholder returns empty result set
-SELECT date '2000-01-01' AS date, 0 AS failures WHERE 1=0
+WITH date_series AS (
+    SELECT date
+    FROM UNNEST(
+        sequence(
+            CAST(date_add('day', -29, CAST(from_iso8601_timestamp('{report_ts}') AS date)) AS date),
+            CAST(from_iso8601_timestamp('{report_ts}') AS date),
+            INTERVAL '1' DAY
+        )
+    ) AS t(date)
+),
+base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+),
+daily_counts AS (
+    SELECT
+        CAST(event_ts AS date) AS date,
+        COUNT(*) AS failures
+    FROM base
+    WHERE event_ts >= date_add('day', -30, from_iso8601_timestamp('{report_ts}'))
+      AND event_ts <= from_iso8601_timestamp('{report_ts}')
+    GROUP BY CAST(event_ts AS date)
+)
+SELECT
+    ds.date,
+    COALESCE(dc.failures, 0) AS failures
+FROM date_series ds
+LEFT JOIN daily_counts dc ON ds.date = dc.date
+ORDER BY ds.date ASC
 -- [end]
-
 
 -- [top_sites_30d]
--- NOT YET PORTED TO ATHENA — placeholder returns empty result set
-SELECT '' AS site, 0 AS failures WHERE 1=0
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT
+    site,
+    COUNT(*) AS failures
+FROM base
+WHERE event_ts >= date_add('day', -30, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
+GROUP BY site
+ORDER BY failures DESC
+LIMIT 10
 -- [end]
-
 
 -- [exceptions_7d]
--- NOT YET PORTED TO ATHENA — placeholder returns empty result set
-SELECT '' AS failure_type, 0 AS count WHERE 1=0
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT
+    failure_type,
+    COUNT(*) AS count
+FROM base
+WHERE event_ts >= date_add('day', -7, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
+GROUP BY failure_type
+ORDER BY count DESC
 -- [end]
-
 
 -- =============================================================================
 -- pipeline_health blocks
--- NOT YET PORTED TO ATHENA
--- These placeholder blocks return zero/empty results to allow bootstrap to
--- proceed. They do not reflect real metrics. Port these blocks to query
--- the appropriate Athena table before using pipeline_health in aws mode.
+-- Source table: playbooks_reporting.ccd_failures_daily
+-- Assumes event_ts is stored as ISO-8601 string, e.g. 2026-04-15T12:34:56Z
 -- =============================================================================
 
 -- [pipeline_docs_24h]
--- NOT YET PORTED TO ATHENA — placeholder returns zero
-SELECT 0 AS total_documents
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT COUNT(DISTINCT document_id) AS total_documents
+FROM base
+WHERE event_ts >= date_add('hour', -24, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
 -- [end]
 
 
 -- [pipeline_active_sites_24h]
--- NOT YET PORTED TO ATHENA — placeholder returns zero
-SELECT 0 AS active_sites
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT COUNT(DISTINCT site) AS active_sites
+FROM base
+WHERE event_ts >= date_add('hour', -24, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
 -- [end]
 
 
 -- [pipeline_latest_event]
--- NOT YET PORTED TO ATHENA — placeholder returns a fixed sentinel timestamp
-SELECT '2000-01-01T00:00:00Z' AS latest_event_timestamp
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT MAX(event_ts) AS latest_event_timestamp
+FROM base
 -- [end]
 
 
 -- [pipeline_failures_by_type_24h]
--- NOT YET PORTED TO ATHENA — placeholder returns empty result set
-SELECT '' AS failure_type, 0 AS count WHERE 1=0
+WITH base AS (
+    SELECT
+        from_iso8601_timestamp(event_ts) AS event_ts,
+        site,
+        failure_type,
+        document_id
+    FROM playbooks_reporting.ccd_failures_daily
+)
+SELECT
+    failure_type,
+    COUNT(*) AS count
+FROM base
+WHERE event_ts >= date_add('hour', -24, from_iso8601_timestamp('{report_ts}'))
+  AND event_ts <= from_iso8601_timestamp('{report_ts}')
+GROUP BY failure_type
+ORDER BY count DESC
 -- [end]
 
 

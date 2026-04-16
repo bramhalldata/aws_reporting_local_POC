@@ -159,13 +159,21 @@ if (-not $SkipPortalDeploy) {
         throw "Portal dist directory not found: $DistDir"
     }
 
-    $portalTarget = if ([string]::IsNullOrWhiteSpace($PortalWebPrefix)) {
-        "s3://$PortalWebBucket/"
-    } else {
-        "s3://$PortalWebBucket/$PortalWebPrefix/"
+    # Safety guard: PORTAL_WEB_PREFIX must be set explicitly.
+    # Syncing to bucket root with --delete would destroy source_data/ and artifacts/.
+    # Set PORTAL_WEB_PREFIX=portal in config/portal.env.aws.
+    if ([string]::IsNullOrWhiteSpace($PortalWebPrefix)) {
+        throw "PORTAL_WEB_PREFIX must be set in config/portal.env.aws. " +
+              "Refusing to sync to bucket root — --delete would destroy source_data/ and artifacts/."
     }
 
+    # Sync is intentionally scoped to the portal/ prefix only.
+    # --delete is safe here: it removes stale files within portal/ and cannot
+    # reach source_data/ or artifacts/ at separate prefixes.
+    $portalTarget = "s3://$PortalWebBucket/$PortalWebPrefix/"
+
     Write-Host "Sync target: $portalTarget"
+    Write-Host "(source_data/ and artifacts/ are at separate prefixes and are not affected)"
 
     aws s3 sync $DistDir $portalTarget --delete
 }

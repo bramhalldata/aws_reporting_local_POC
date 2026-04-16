@@ -30,4 +30,6 @@ Write-Host "Portal dir: $PortalDir"
 Set-Location $PortalDir
 npm run build
 
-Write-Host "Build complete. Upload ./dist to S3."
+Write-Host "Build complete."
+Write-Host "Deploy with: scripts\run_demo_end_to_end.ps1 -SkipPublisher -SkipCloudFrontInvalidation"
+Write-Host "Deploy target: s3://kpi-contexture-playbooks-prod/portal/ (scoped prefix — source_data/ and artifacts/ are not affected)"

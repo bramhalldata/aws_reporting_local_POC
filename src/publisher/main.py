@@ -506,16 +506,16 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
         failures_7d = executor.run_query(blocks["failures_last_7d"]).fetchone()[0]
 
         top_sites_7d_rows = executor.run_query(blocks["top_sites_by_failures"]).fetchall()
-        top_sites_7d = [{"site": row[0], "failures": row[1]} for row in top_sites_7d_rows]
+        top_sites_7d = [{"site": row[0], "failures": int(row[1])} for row in top_sites_7d_rows]
 
         trend_rows = executor.run_query(blocks["trend_30d"]).fetchall()
         trend_days = [{"date": str(row[0]), "failures": int(row[1])} for row in trend_rows]
 
         top_sites_30d_rows = executor.run_query(blocks["top_sites_30d"]).fetchall()
-        top_sites_30d = [{"site": row[0], "failures": row[1]} for row in top_sites_30d_rows]
+        top_sites_30d = [{"site": row[0], "failures": int(row[1])} for row in top_sites_30d_rows]
 
         exceptions_rows = executor.run_query(blocks["exceptions_7d"]).fetchall()
-        exceptions = [{"failure_type": row[0], "count": row[1]} for row in exceptions_rows]
+        exceptions = [{"failure_type": row[0], "count": int(row[1])} for row in exceptions_rows]
 
         summary = {
             "schema_version": SCHEMA_VERSION,
@@ -581,7 +581,7 @@ def run(report_ts: str, *, env: str, dashboard: str, client: str | None = None, 
         active_sites = executor.run_query(blocks["pipeline_active_sites_24h"]).fetchone()[0]
         latest_event = executor.run_query(blocks["pipeline_latest_event"]).fetchone()[0]
         ft_rows      = executor.run_query(blocks["pipeline_failures_by_type_24h"]).fetchall()
-        failure_types_list = [{"failure_type": r[0], "count": r[1]} for r in ft_rows]
+        failure_types_list = [{"failure_type": r[0], "count": int(r[1])} for r in ft_rows]
 
         ph_summary = {
             "schema_version": SCHEMA_VERSION,
