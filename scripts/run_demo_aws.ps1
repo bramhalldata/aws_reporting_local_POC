@@ -89,7 +89,7 @@ $PortalDemoUrl   = $env:PORTAL_DEMO_URL.TrimEnd("/")
 $CloudFrontId    = $env:PORTAL_CLOUDFRONT_DISTRIBUTION_ID
 $AwsProfile      = $env:AWS_PROFILE
 
-# Safety: refuse to continue if PORTAL_WEB_PREFIX is empty — would risk bucket-root --delete.
+# Safety: refuse to continue if PORTAL_WEB_PREFIX is empty -- would risk bucket-root --delete.
 if ([string]::IsNullOrWhiteSpace($PortalPrefix)) {
     throw "PORTAL_WEB_PREFIX is empty in config/portal.env.aws. " +
           "A bucket-root sync with --delete would destroy source_data/ and artifacts/. Aborting."
@@ -209,7 +209,7 @@ if (-not $SkipDeploy) {
 
     Write-Host "  Source : $DistDir"
     Write-Host "  Target : $portalTarget"
-    Write-Host "  Note   : --delete scoped to $PortalPrefix/ — source_data/ and artifacts/ are not affected"
+    Write-Host "  Note   : --delete scoped to $PortalPrefix/ -- source_data/ and artifacts/ are not affected"
 
     $t0 = [System.Diagnostics.Stopwatch]::StartNew()
     aws s3 sync $DistDir $portalTarget --delete

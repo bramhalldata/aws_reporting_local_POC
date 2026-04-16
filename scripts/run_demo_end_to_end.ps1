@@ -163,8 +163,7 @@ if (-not $SkipPortalDeploy) {
     # Syncing to bucket root with --delete would destroy source_data/ and artifacts/.
     # Set PORTAL_WEB_PREFIX=portal in config/portal.env.aws.
     if ([string]::IsNullOrWhiteSpace($PortalWebPrefix)) {
-        throw "PORTAL_WEB_PREFIX must be set in config/portal.env.aws. " +
-              "Refusing to sync to bucket root — --delete would destroy source_data/ and artifacts/."
+        throw "PORTAL_WEB_PREFIX must be set in config/portal.env.aws. Refusing to sync to bucket root -- --delete would destroy source_data/ and artifacts/."
     }
 
     # Sync is intentionally scoped to the portal/ prefix only.
